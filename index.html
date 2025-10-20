@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="lb">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Interaktive Auer – gekoppelt Hänn</title>
+<style>
+  @font-face{
+    font-family:'Schoulschrëft';
+    src:url('https://raw.githubusercontent.com/albrechtclaire1007/schoulschreft/main/schoulschreft_bold%5B2%5D.TTF') format('truetype');
+    font-weight:bold; font-display:swap;
+  }
+
+  :root{
+    --red:#f1583f;   /* bezel + hour hand */
+    --blue:#75b7cb;  /* minute hand */
+  }
+
+  *{ box-sizing:border-box }
+  body{
+    margin:0; min-height:100vh;
+    display:flex; align-items:center; justify-content:center;
+    background:#fffef8; color:#111;
+    font-family:'Schoulschrëft', Arial, sans-serif;
+  }
+
+  .wrap{ text-align:center; padding:20px }
+  #clock{
+    position:relative;
+    width:360px; height:360px;
+    background:#fff;
+    border:12px solid var(--red);
+    border-radius:50%;
+    box-shadow:0 6px 18px rgba(0,0,0,.06);
+    margin:0 auto 14px;
+    touch-action:none;
+  }
+
+  .number{
+    position:absolute;
+    width:40px; height:40px;
+    display:flex; align-items:center; justify-content:center;
+    font-size:30px; color:#000;
+    transform:translate(-50%, -50%);
+  }
+
+  .hand{
+    position:absolute; left:50%; top:50%;
+    transform-origin:50% 100%;
+    border-radius:6px;
+    cursor:grab;
+    touch-action:none;
+  }
+  #hourHand{ width:8px; height:110px; background:var(--red);  transform:translate(-50%, -100%) rotate(0deg); }
+  #minuteHand{ width:6px; height:150px; background:var(--blue); transform:translate(-50%, -100%) rotate(0deg); }
+  .pivot{
+    position:absolute; left:50%; top:50%;
+    width:18px; height:18px; background:#fff;
+    border:4px solid var(--red);
+    border-radius:50%; transform:translate(-50%, -50%);
+  }
+
+  #readout{ font-size:28px; }
+  @media (max-width:480px){
+    #clock{ width:300px; height:300px }
+    #hourHand{ height:92px } #minuteHand{ height:128px }
+    .number{ font-size:26px; width:34px; height:34px }
+  }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div id="clock"></div>
+    <div id="readout">12:00</div>
+  </div>
+
+<script>
+/* ----- utilities ----- */
+const clock = document.getElementById('clock');
+const readout = document.getElementById('readout');
+const center = { x: 0, y: 0 }; // will be computed after layout
+
+function getBorderWidthPx(el){
+  const bw = getComputedStyle(el).borderLeftWidth || '0px';
+  return parseFloat(bw);
+}
+
+/* Draw numbers using measured radius so positioning is centered */
+function drawNumbers(){
+  // remove any existing
+  clock.querySelectorAll('.number').forEach(n => n.remove());
+
+  const rect = clock.getBoundingClientRect();
+  const border = getBorderWidthPx(clock);
+  const radius = rect.width/2 - border - 18; // small inward padding
+  center.x = rect.width/2;
+  center.y = rect.height/2;
+
+  for(let n=1; n<=12; n++){
+    const angle = (n - 3) * (Math.PI * 2) / 12; // 3 = 12 o'clock offset
+    const x = center.x + radius * Math.cos(angle);
+    const y = center.y + radius * Math.sin(angle);
+
+    const num = document.createElement('div');
+    num.className = 'number';
+    num.style.left = x + 'px';
+    num.style.top  = y + 'px';
+    num.textContent = n;
+    clock.appendChild(num);
+  }
+}
+
+/* Create hands + pivot */
+function createHands(){
+  const hour = document.createElement('div'); hour.id='hourHand'; hour.className='hand';
+  const min  = document.createElement('div'); min.id='minuteHand'; min.className='hand';
+  const pivot= document.createElement('div'); pivot.className='pivot';
+  clock.appendChild(hour); clock.appendChild(min); clock.appendChild(pivot);
+  return { hour, min };
+}
+
+drawNumbers();
+const hands = createHands();
+window.addEventListener('resize', drawNumbers);
+
+/* ----- time state + rendering ----- */
+let h = 12;   // 1–12
+let m = 0;    // 0–59
+
+function normalize(){
+  // keep minutes in 0–59 and hours in 1–12
+  while(m < 0){ m += 60; h -= 1; }
+  while(m >= 60){ m -= 60; h += 1; }
+  while(h <= 0){ h += 12; }
+  while(h > 12){ h -= 12; }
+}
+
+function setTime(newH, newM){
+  h = newH; m = newM; normalize();
+  const minuteAngle = m * 6;                    // 6° per minute
+  const hourAngle   = (h % 12) * 30 + m * 0.5;  // 30° per hour + 0.5° per minute
+  hands.min.style.transform  = `translate(-50%, -100%) rotate(${minuteAngle}deg)`;
+  hands.hour.style.transform = `translate(-50%, -100%) rotate(${hourAngle}deg)`;
+  readout.textContent = `${String(((h%12)||12)).padStart(2,'0')}:${String(m).padStart(2,'0')}`;
+}
+
+/* Convert pointer to 0..360 degrees where 0 is at 12 o'clock, clockwise positive */
+function angleFromPointer(e){
+  const r = clock.getBoundingClientRect();
+  const cx = r.left + r.width/2;
+  const cy = r.top  + r.height/2;
+  const px = (e.touches ? e.touches[0].clientX : e.clientX);
+  const py = (e.touches ? e.touches[0].clientY : e.clientY);
+  let deg = Math.atan2(py - cy, px - cx) * 180 / Math.PI + 90;
+  if (deg < 0) deg += 360;
+  return deg;
+}
+
+/* ----- bidirectional coupling while dragging ----- */
+function makeRotatable(hand, mode){
+  // mode: 'minute' or 'hour'
+  let active = false;
+  const start = (ev)=>{ if(ev.target !== hand) return; active = true; ev.preventDefault(); };
+  const move  = (ev)=>{
+    if(!active) return;
+    const deg = angleFromPointer(ev);
+
+    if(mode === 'minute'){
+      // Calculate minutes directly from angle, round to nearest minute
+      const newM = Math.round(deg / 6) % 60;
+      // Keep hour consistent; if minute hand crosses 12, adjust hour accordingly based on shortest angular delta
+      const prevMinAngle = m * 6;
+      const deltaDeg = (((deg - prevMinAngle + 540) % 360) - 180); // -180..180
+      const deltaMinutes = Math.round(deltaDeg / 6);
+      m += deltaMinutes;
+      setTime(h, m); // normalize inside
+    } else {
+      // Dragging hour hand: convert angle into fractional hours, then derive h and m
+      let totalHours = (deg / 30);     // 0..12
+      if (totalHours < 0) totalHours += 12;
+      const newH = Math.floor(totalHours) || 12;
+      let frac = totalHours - Math.floor(totalHours);
+      let newM = Math.round(frac * 60);
+      // Avoid 60 minutes edge by rolling over
+      if(newM === 60){ newM = 0; totalHours += 1; }
+      setTime((Math.floor(totalHours) || 12), newM);
+    }
+  };
+  const end = ()=>{ active = false; };
+
+  hand.addEventListener('mousedown', start);
+  window.addEventListener('mousemove', move);
+  window.addEventListener('mouseup', end);
+
+  hand.addEventListener('touchstart', start, {passive:false});
+  window.addEventListener('touchmove', move, {passive:false});
+  window.addEventListener('touchend', end);
+}
+
+makeRotatable(hands.min,  'minute');
+makeRotatable(hands.hour, 'hour');
+
+/* init to a nice time */
+setTime(10, 10);
+</script>
+</body>
+</html>
